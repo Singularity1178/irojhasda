@@ -100,7 +100,14 @@ class Renderer:
         self._fb = []                    # the current framebuffers and their attachments (set_size)
         self.bone_tex = ctx.texture((4, model.total_joints), 4, dtype="f4")
         self.bone_tex.filter = (moderngl.NEAREST, moderngl.NEAREST)
-        self.bone_tex.write(np.tile(np.eye(4, dtype="f4").T, (model.total_joints, 1, 1)).tobytes())
+        # Skin base offsets already follow model order. Batch them into one
+        # palette and reuse renderer-owned staging buffers across draws.
+        self._palette = np.tile(np.eye(4, dtype="f4"), (model.total_joints, 1, 1))
+        self.bone_tex.write(self._palette)
+        if model.skins:
+            self._joints = np.concatenate([sk.joints for sk in model.skins])
+            self._bind = np.ascontiguousarray(np.concatenate([sk.ibm for sk in model.skins]))
+            self._bones = np.empty_like(self._bind)
         white = ctx.texture((1, 1), 4, b"\xff\xff\xff\xff")
         tex_cache = {}
         for p in model.prims:
@@ -237,8 +244,9 @@ class Renderer:
         """
         ctx, m = self.ctx, self.m
         if m.skins:
-            rows = [np.matmul(world[sk.joints], sk.ibm).transpose(0, 2, 1) for sk in m.skins]
-            self.bone_tex.write(np.ascontiguousarray(np.concatenate(rows).astype("f4")).tobytes())
+            np.matmul(world[self._joints], self._bind, out=self._bones)
+            self._palette[:] = self._bones.transpose(0, 2, 1)
+            self.bone_tex.write(self._palette)
         self.fbo.use(); self.fbo.clear(0.0, 0.0, 0.0, 0.0, depth=1.0)
         ctx.enable(moderngl.DEPTH_TEST | moderngl.BLEND)
         ctx.disable(moderngl.CULL_FACE)

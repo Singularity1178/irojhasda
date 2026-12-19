@@ -61,6 +61,20 @@ class Model:
         self.levels = [np.where(depth == d)[0] for d in range(int(depth.max()) + 1)] if N else []
         self.level_parents = [self.parent[idx] for idx in self.levels]     # looked up once, not per level per frame
 
+        # Store the traversal plan, not frame data: multiple rigs share a model.
+        # Each level is a contiguous output slice, so traversal needs only one
+        # gather per level and no scattered writes or temporary product arrays.
+        self._order = np.argsort(depth, kind="stable")
+        self._slot = np.empty(N, dtype=np.intp)
+        self._slot[self._order] = np.arange(N)
+        self._steps = []
+        start = 0
+        for d, nodes_at_depth in enumerate(self.levels):
+            stop = start + len(nodes_at_depth)
+            if d:
+                self._steps.append((slice(start, stop), self._slot[self.level_parents[d]]))
+            start = stop
+
         # ---- skins ----
         self.skins, base = [], 0
         for s in j.get("skins", []):
@@ -397,19 +411,31 @@ class Model:
         return self.clips[name]
 
     def pose_world(self, T, Q, S, post=None):
-        L = compose_trs(T, Q, S); W = np.empty_like(L)
+        return self._propagate(compose_trs(T, Q, S)[self._order], post)
+
+    def pose_pair(self, T, Q, S, post, rag):
+        """Share local transforms between the simulated and reference poses."""
+        local = compose_trs(T, Q, S)[self._order]
+        return self._propagate(local, post + rag), self._propagate(local, post)
+
+    def _propagate(self, local, post):
+        W = np.empty_like(local)
         pm = {}
         if post:
-            for node, R in post: pm.setdefault(int(self.depth[node]), []).append((node, R))
-        lp = self.level_parents
-        for d, idx in enumerate(self.levels):
-            if d == 0: W[idx] = L[idx]
-            else: W[idx] = np.matmul(W[lp[d]], L[idx])
+            for node, R in post:
+                pm.setdefault(int(self.depth[node]), []).append((self._slot[node], R))
+        if self.levels:
+            roots = len(self.levels[0])
+            W[:roots] = local[:roots]
+        for d in range(len(self.levels)):
+            if d:
+                block, parents = self._steps[d - 1]
+                np.matmul(W[parents], local[block], out=W[block])
             for node, R in pm.get(d, ()):
-                p = W[node][:3, 3].copy()
+                p = W[node, :3, 3]
                 D = np.eye(4); D[:3, :3] = R; D[:3, 3] = p - R @ p
                 W[node] = D @ W[node]
-        return W
+        return W[self._slot]
 
     def posed_positions(self, W, skip_fx=False):
         out = []

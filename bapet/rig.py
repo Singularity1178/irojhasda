@@ -248,23 +248,28 @@ class Rig:
         # unconscious, and they are not bones the ragdoll drives.
         post = ([] if self.limp else self._look(yaw, pitch, face_extra)) + self._hold()
         rag = self.rag_post
-        W = m.pose_world(T, Q, S, post + rag)
         # The same pose with the ragdoll rotations left out. Pet measures every
         # limb's on-screen direction and length against it: measured against the
         # posed world instead, a swinging forearm would tilt the upper arm's own
         # pendulum, which tilts the forearm back, and the pair runs away into their
         # joint limits within a second.
-        Wb = m.pose_world(T, Q, S, post) if rag else W.copy()
+        if rag:
+            W, Wb = m.pose_pair(T, Q, S, post, rag)
+        else:
+            W = m.pose_world(T, Q, S, post)
+            Wb = None
         if self.prev is not None and self.fade < 1.0:
             k = smootherstep(self.fade)
             Pb, pOff = self._layer_world(self.prev, S, post)
             W = blend_world(Pb, W, k)
-            Wb = blend_world(Pb, Wb, k)
+            if rag: Wb = blend_world(Pb, Wb, k)
             off = pOff * (1 - k) + off * k               # A1: offset cross-fades with the pose
         elif self.fade >= 1.0:
             self.prev = None
         W[:, :3, 3] += off
-        Wb[:, :3, 3] += off
+        # Only split identical poses after blending and applying root motion.
+        if rag: Wb[:, :3, 3] += off
+        else: Wb = W.copy()
         self.world = W
         self.world_base = Wb
         return W

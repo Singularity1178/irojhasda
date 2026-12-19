@@ -304,9 +304,17 @@ class PetRender:
         a = self.alpha
         if a is None: return
         h, w = a.shape
-        ys = np.minimum((np.arange(self.H) * h / self.H).astype(int), h - 1)
-        xs = np.minimum((np.arange(self.W) * w / self.W).astype(int), w - 1)
-        m = a[np.ix_(ys, xs)] > 12
+        if (h, w) == (self.H, self.W):
+            m = a > 12
+        else:
+            # Cache only the coordinate vectors, never the live alpha view.
+            size = (h, w, self.H, self.W)
+            if getattr(self, "_mask_size", None) != size:
+                ys = np.minimum((np.arange(self.H) * h / self.H).astype(int), h - 1)
+                xs = np.minimum((np.arange(self.W) * w / self.W).astype(int), w - 1)
+                self._mask_indices = np.ix_(ys, xs)
+                self._mask_size = size
+            m = a[self._mask_indices] > 12
         def dil(x):
             d = x.copy(); d[:, 1:] |= x[:, :-1]; d[:, :-1] |= x[:, 1:]; d[1:] |= x[:-1]; d[:-1] |= x[1:]; return d
         m = dil(dil(m))
